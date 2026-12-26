@@ -25,6 +25,8 @@
     - bigshot no longer needs GTK anywhere; the old "Requires Lich V4" check is gone
     - fix: the interaction monitor never raised an alert (its watch and safe lists were never read, so every line counted as safe)
     - fix: the default monitor watch and safe lists lost their backslashes, so channel chat (e.g. [General]-GSIV:) set off the alert; a stored copy of the broken default safe list is repaired once
+    - fix: a mistyped pattern in the monitor's watch or safe list no longer stops it; bigshot names the entry, leaves it out and keeps watching
+    - fix: a watch or safe list you emptied in ;bigshot setup came back with the defaults at the next start; with an empty watch list bigshot says there will be no alerts
     - fix: a Dismiss click landing as a new alert arrived could turn the alert window off for the rest of the hunt
     - ;bigshot setup checks for the WebUI before installing bsprofiles, and on an older Lich says to update to 5.28.0 (or, under --no-gui, that there is no window) instead of installing an editor that cannot open
   v5.18.1  (2026-11-24)
@@ -227,20 +229,11 @@ if UserVars
   # Create UserVars.op on first run
   UserVars.op ||= {}
 
-  # First time running a version with monitor strings that can be specified, set up default values
-  if UserVars.op["monitor_strings"].nil? || UserVars.op["monitor_strings"].empty?
-    # Single-quoted so the regex backslashes (\s, \[, \w) are kept.
-    UserVars.op["monitor_strings"] = 'SEND||POLICY||[Rr](\s)*[Ee](\s)*[Pp](\s)*[Oo](\s)*[Rr](\s)*[Tt]||speaking to you||unresponsive||taps you||nods to you||lease respond||not in control||violation||lease speak||peak out loud||Y U SHOU D||whispers,||speaking to you||smiles at you||waves to you||grins at you||hugs you||takes hold your hand||grabs your hand||clasps your hand||trying to drag you'
-  end
-
-  monitor_safe_default = '\[(?!Private)\w*\]-GS(?:T|IV):||We\'ve noted a troubling increase in bandit activity recently||inviting you to join||Dreavening'
-  if UserVars.op["monitor_safe_strings"].nil? || UserVars.op["monitor_safe_strings"].empty?
-    UserVars.op["monitor_safe_strings"] = monitor_safe_default
-  elsif UserVars.op["monitor_safe_strings"] == "[(?!Private)w*]-GS(?:T|IV):||We've noted a troubling increase in bandit activity recently||inviting you to join||Dreavening"
+  if UserVars.op["monitor_safe_strings"] == "[(?!Private)w*]-GS(?:T|IV):||We've noted a troubling increase in bandit activity recently||inviting you to join||Dreavening"
     # One-time repair: older versions stored the default double-quoted, which
     # dropped its backslashes, so channel chat no longer counted as safe.
     # Only that exact stored value is rewritten; an edited list is left alone.
-    UserVars.op["monitor_safe_strings"] = monitor_safe_default
+    UserVars.op["monitor_safe_strings"] = '\[(?!Private)\w*\]-GS(?:T|IV):||We\'ve noted a troubling increase in bandit activity recently||inviting you to join||Dreavening'
   end
 
   UserVars.save
@@ -1383,8 +1376,10 @@ class Bigshot
         quiet_followers: { default: true },
         monitor_interaction: { default: false },
         ignore_disks: { default: false },
-        monitor_strings: { default: '' },
-        monitor_safe_strings: { default: '' },
+        # Entries separated by "||". Single-quoted so the regex backslashes (\s, \[, \w) are kept.
+        # with_defaults fills only a list that is missing, so one the player emptied stays empty.
+        monitor_strings: { default: 'SEND||POLICY||[Rr](\s)*[Ee](\s)*[Pp](\s)*[Oo](\s)*[Rr](\s)*[Tt]||speaking to you||unresponsive||taps you||nods to you||lease respond||not in control||violation||lease speak||peak out loud||Y U SHOU D||whispers,||speaking to you||smiles at you||waves to you||grins at you||hugs you||takes hold your hand||grabs your hand||clasps your hand||trying to drag you' },
+        monitor_safe_strings: { default: '\[(?!Private)\w*\]-GS(?:T|IV):||We\'ve noted a troubling increase in bandit activity recently||inviting you to join||Dreavening' },
       }
     }
 
@@ -6088,6 +6083,33 @@ class Bigshot
     end
   end
 
+  # Builds the pattern text for one of the interaction monitor's lists.
+  #
+  # Entries are separated by "||". An empty list matches nothing. When the
+  # list as a whole is not a valid pattern, the entries that are not valid on
+  # their own are left out with a warning, so the monitor still starts.
+  #
+  # @param key [String] "monitor_strings" or "monitor_safe_strings"
+  # @param list_name [String] what to call the list in a warning
+  # @return [String] regex source for the monitor script
+  def monitor_pattern(key, list_name)
+    valid = proc do |text|
+      Regexp.new(text)
+    rescue RegexpError
+      nil
+    end
+    entries = UserVars.op[key].to_s.split('||').reject(&:empty?)
+    unless valid.call(entries.join('|'))
+      entries, bad = entries.partition { |entry| valid.call(entry) }
+      bad.each { |entry| message("yellow", "Bigshot: the interaction monitor is leaving \"#{entry}\" out of its #{list_name} list, it is not a valid pattern. Fix it in ;bigshot setup.") }
+      unless valid.call(entries.join('|'))
+        message("yellow", "Bigshot: the interaction monitor's #{list_name} list is not a valid pattern and is not used this run. Fix it in ;bigshot setup.")
+        entries = []
+      end
+    end
+    entries.empty? ? '(?!)' : entries.join('|')
+  end
+
   # Starts the monitor that watches for other players interacting with the hunt.
   #
   # @return [void]
@@ -6095,13 +6117,12 @@ class Bigshot
     debug_msg(@DEBUG_SYSTEM, "monitor_interaction")
 
     if @MONITOR_INTERACTION
+      if UserVars.op['monitor_strings'].to_s.delete('|').strip.empty?
+        message("yellow", "Bigshot: the interaction monitor's watch list is empty, so it will not alert on anything. Add to it in ;bigshot setup.")
+      end
       start_exec_script(<<-eos
-        # Read the settings here, in the monitor: an empty pattern would match
-        # every line, so an empty list matches nothing instead.
-        watch_text = UserVars.op['monitor_strings'].to_s.gsub('||', '|')
-        safe_text = UserVars.op['monitor_safe_strings'].to_s.gsub('||', '|')
-        watch_list = watch_text.empty? ? /(?!)/ : Regexp.new(watch_text, Regexp::IGNORECASE)
-        safe_strings = safe_text.empty? ? /(?!)/ : Regexp.new(safe_text, Regexp::IGNORECASE)
+        watch_list = Regexp.new(#{monitor_pattern('monitor_strings', 'watch').inspect}, Regexp::IGNORECASE)
+        safe_strings = Regexp.new(#{monitor_pattern('monitor_safe_strings', 'safe').inspect}, Regexp::IGNORECASE)
 
         # The "Autobot Alert!" window: a small Lich WebUI page listing each
         # matched line with its time. Later matches add to the same window;
