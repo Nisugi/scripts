@@ -1,5 +1,5 @@
 # shared scripts
-[![Build Status](https://github.com/elanthia-online/scripts/workflows/Build/badge.svg?branch=master)](https://github.com/elanthia-online/scripts/actions) [![Netlify Status](https://api.netlify.com/api/v1/badges/e54c4660-3793-40d5-964b-37cef0fb6a5e/deploy-status)](https://app.netlify.com/sites/goofy-einstein-b3362c/deploys)
+[![Build Status](https://github.com/elanthia-online/scripts/workflows/Build/badge.svg?branch=master)](https://github.com/elanthia-online/scripts/actions) [![Jinx Repo](https://github.com/elanthia-online/scripts/actions/workflows/pages.yaml/badge.svg?branch=master)](https://github.com/elanthia-online/scripts/actions/workflows/pages.yaml)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/elanthia-online/scripts)
 
 
@@ -21,4 +21,14 @@ Successfully checking scripts into this repository requires three steps:
 When you PR is merged it will trigger a build that publishes the newly collaborative script
 under the author `elanthia-online` using the `util/repo` tool
 
+# gameobj-data.xml
 
+`scripts/gameobj-data.xml`, the item and creature data Lich uses for GameObj types, is **generated**.
+It is built by `bin/migrate` from the migrations in `type_data/migrations/`, and is committed so Lich
+can fetch it from GitHub.
+
+- Don't edit it by hand. Pull requests that do fail CI, which rebuilds the file and compares.
+- To change it, add a migration under `type_data/migrations/`, run `bin/migrate` (it needs
+  `xmllint`), and commit both the migration and the regenerated `scripts/gameobj-data.xml`. If you
+  can't run `bin/migrate`, CI's `test` job attaches the regenerated file as an artifact (kept for 7 days).
+- For local, unpublished overrides, use `data/gameobj-custom/gameobj-data.xml` in your Lich folder.
